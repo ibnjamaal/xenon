@@ -1,0 +1,70 @@
+# openhalogen example registry.
+#
+# Two small chat models + one embedding model, all lazy-loaded. Copy to
+# models.yaml, edit the paths, then:  openhalogen serve -c models.yaml
+#
+# The eviction block is the point of this file: max_loaded: 2 means the third
+# model you touch evicts the least-recently-used one. Nothing is resident at
+# startup unless you mark it preload.
+
+server:
+  host: 127.0.0.1
+  port: 8731
+  # api_key: change-me        # uncomment to require "Authorization: Bearer <key>"
+
+engines:
+  llama_server: llama-server   # absolute path, or a name on PATH
+  # llama_log_dir: ~/.openhalogen/logs
+  load_timeout_s: 900
+
+eviction:
+  enabled: true
+  max_loaded: 2                # LRU eviction above this many resident models
+  # ram_budget_gib: 24         # optional second ceiling (GGUF sizes + KV ballpark)
+
+models:
+  - id: small-chat
+    backend: llamacpp
+    task: chat
+    path: /models/SmolLM2-135M-Instruct-Q8_0.gguf
+    ctx_size: 8192
+    parallel: 2
+    # gpu_layers: 999          # uncomment to force full GPU offload
+    aliases: [tiny]
+
+  - id: daily-chat
+    backend: llamacpp
+    task: chat
+    path: /models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+    ctx_size: 32768
+    parallel: 1
+    gpu_layers: 999
+    pin: true                  # never evicted
+
+  - id: embeddings
+    backend: llamacpp
+    task: embedding
+    path: /models/Qwen3-Embedding-0.6B-Q8_0.gguf
+    ctx_size: 8192
+
+  # --- optional: bridge to a halogen NPU engine (AMD Strix Halo) ----------
+  # The engine must already be running (halogen-npu listen ...). openhalogen
+  # never loads NPU weights itself; it translates requests to the engine's
+  # line protocol. Needs: pip install "openhalogen[npu]"
+  #
+  # - id: decider-0.8b
+  #   backend: npubridge
+  #   task: generation
+  #   npu: { host: 127.0.0.1, port: 8740 }
+  #   tokenizer_dir: /models/npu/decider-0.8b/tokenizer
+  #
+  # - id: qwen3-embedding-4b
+  #   backend: npubridge
+  #   task: embedding
+  #   npu: { host: 127.0.0.1, port: 8740 }
+  #   tokenizer_dir: /models/npu/qwen3-embedding-4b/tokenizer
+
+# Prompt-driven /v1/moderations on any registered chat model:
+moderation:
+  model: small-chat
+  # categories: [spam, hate, violence]   # defaults to the OpenAI set

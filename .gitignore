@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Model artifacts (never commit weights)
+*.gguf
+*.hgn
+*.hnpw
+models/
+
+# Local state
+logs/
+*.log
+
+# Build trees
+llm-src/
+re-src/

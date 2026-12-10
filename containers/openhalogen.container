@@ -1,0 +1,30 @@
+# openhalogen as a systemd quadlet (podman). Adjust paths, then from the
+# repo root:
+#   podman build -t localhost/openhalogen:latest -f containers/Dockerfile .
+#   mkdir -p ~/.config/containers/systemd && cp openhalogen.container ~/.config/containers/systemd/
+#   # put your models.yaml next to your GGUFs and point the Volume below at its dir
+#   systemctl --user daemon-reload && systemctl --user enable --now openhalogen
+#
+# Needs /dev/dri for the Vulkan backend (AMD iGPU/dGPU). For CPU-only, drop
+# the AddDevice line.
+
+[Unit]
+Description=openhalogen — open-source multi-model inference server
+After=network-online.target
+
+[Container]
+Image=localhost/openhalogen:latest
+ContainerName=openhalogen
+PublishPort=8731:8731
+AddDevice=/dev/dri
+# Registry + models live together on the host; adjust to your layout:
+Volume=%h/models:/models:ro
+Volume=%h/openhalogen-config:/config:ro
+Environment=OPENHALOGEN_CONFIG=/config/models.yaml
+
+[Service]
+Restart=always
+TimeoutStartSec=60
+
+[Install]
+WantedBy=default.target

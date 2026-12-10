@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openhalogen"
+version = "0.1.0"
+description = "Open-source multi-model OpenAI-compatible inference server: standard GGUF models on llama.cpp, optional halogen-NPU bridge, lazy loading for every model"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "ibnjamaal" }]
+keywords = ["llm", "inference", "openai", "gguf", "llama.cpp", "npu", "strix-halo"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.27",
+  "httpx>=0.26",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+npu = ["tokenizers>=0.15"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.urls]
+Homepage = "https://github.com/ibnjamaal/openhalogen"
+Issues = "https://github.com/ibnjamaal/openhalogen/issues"
+
+[project.scripts]
+openhalogen = "openhalogen.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["openhalogen*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
