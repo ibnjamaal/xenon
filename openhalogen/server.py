@@ -244,31 +244,45 @@ def build_app(config: AppConfig) -> FastAPI:
     async def _proxy_llamacpp(manager: ModelManager, spec, path: str, body: dict,
                                request: Request):
         """Lazy-load the model's llama-server, then forward the request
-        verbatim, streaming SSE through when asked."""
-        stream = bool(body.get("stream"))
-        async with manager.use(spec.id) as resident:
-            handle: LlamaHandle = resident.handle
-            if stream:
-                return await _stream_proxy(handle, path, body, request)
-            try:
-                r = await handle.client.post(path, json=body)
-            except Exception as e:
-                raise HttpError(502, f"the model's llama-server is unreachable: {e}",
-                                "server_error", "engine_unreachable")
-            return JSONResponse(status_code=r.status_code, content=_safe_json(r))
+        verbatim, streaming SSE through when asked.
 
-    async def _stream_proxy(handle: LlamaHandle, path: str, body: dict, request: Request):
+        Streaming keeps residency for the whole generator lifetime: the model
+        is loaded eagerly (so load failures surface as proper HTTP statuses),
+        and released only when the stream finishes or the client disconnects —
+        otherwise an LRU eviction could kill the process mid-stream."""
+        stream = bool(body.get("stream"))
+        if not stream:
+            async with manager.use(spec.id) as resident:
+                handle: LlamaHandle = resident.handle
+                try:
+                    r = await handle.client.post(path, json=body)
+                except Exception as e:
+                    raise HttpError(502, f"the model's llama-server is unreachable: {e}",
+                                    "server_error", "engine_unreachable")
+                return JSONResponse(status_code=r.status_code, content=_safe_json(r))
+
+        ctx = manager.use(spec.id)
+        resident = await ctx.__aenter__()
+        handle: LlamaHandle = resident.handle
+
         async def gen() -> AsyncIterator[bytes]:
+            # NOTE: no yield inside the finally — a client disconnect throws
+            # GeneratorExit into the generator, and yielding there raises
+            # RuntimeError and skips the residency release.
             try:
-                async with handle.client.stream("POST", path, json=body,
-                                                timeout=httpx.Timeout(None, connect=10.0)) as r:
-                    async for chunk in r.aiter_bytes():
-                        if await request.is_disconnected():
-                            break
-                        yield chunk
-            except Exception as e:
-                yield _sse({"error": {"message": f"stream failed: {e}"[:300], "type": "server_error"}})
+                try:
+                    async with handle.client.stream("POST", path, json=body,
+                                                    timeout=httpx.Timeout(None, connect=10.0)) as r:
+                        async for chunk in r.aiter_bytes():
+                            if await request.is_disconnected():
+                                break
+                            yield chunk
+                except Exception as e:
+                    yield _sse({"error": {"message": f"stream failed: {e}"[:300],
+                                          "type": "server_error"}})
                 yield "data: [DONE]\n\n"
+            finally:
+                await ctx.__aexit__(None, None, None)
         return StreamingResponse(gen(), media_type="text/event-stream")
 
     async def _bridge_chat(manager: ModelManager, spec, body: dict, request: Request):
@@ -280,28 +294,38 @@ def build_app(config: AppConfig) -> FastAPI:
         sampling = {k: body.get(k) for k in ("temperature", "top_p", "top_k", "min_p",
                                              "presence_penalty") if body.get(k) is not None}
         stream = bool(body.get("stream"))
-        async with manager.use(spec.id) as resident:
-            model: BridgeModel = resident.handle
-            result = await backend.generate(model, messages, int(max_tokens), sampling, stream)
-            if not stream:
-                text, fin = result
-                cid = "chatcmpl-" + uuid.uuid4().hex[:24]
-                return {"id": cid, "object": "chat.completion", "created": int(time.time()),
-                        "model": spec.id,
-                        "choices": [{"index": 0,
-                                     "message": {"role": "assistant", "content": text},
-                                     "finish_reason": fin["finish"], "logprobs": None}],
-                        "usage": fin["usage"]}
-            # SSE: translate bridge events into OpenAI chunks
+        if not stream:
+            async with manager.use(spec.id) as resident:
+                model: BridgeModel = resident.handle
+                text, fin = await backend.generate(model, messages, int(max_tokens), sampling, False)
             cid = "chatcmpl-" + uuid.uuid4().hex[:24]
-            created = int(time.time())
+            return {"id": cid, "object": "chat.completion", "created": int(time.time()),
+                    "model": spec.id,
+                    "choices": [{"index": 0,
+                                 "message": {"role": "assistant", "content": text},
+                                 "finish_reason": fin["finish"], "logprobs": None}],
+                    "usage": fin["usage"]}
 
-            async def sse():
-                head = {"id": cid, "object": "chat.completion.chunk", "created": created,
-                        "model": spec.id}
-                yield _sse({**head, "choices": [{"index": 0,
-                                                  "delta": {"role": "assistant", "content": ""},
-                                                  "finish_reason": None}]})
+        # SSE: translate bridge events into OpenAI chunks. Residency is held
+        # for the whole generator lifetime (eager load so failures surface as
+        # HTTP statuses; release only when the stream ends), same contract as
+        # the llama.cpp streaming proxy.
+        ctx = manager.use(spec.id)
+        resident = await ctx.__aenter__()
+        model: BridgeModel = resident.handle
+        result = await backend.generate(model, messages, int(max_tokens), sampling, True)
+        cid = "chatcmpl-" + uuid.uuid4().hex[:24]
+        created = int(time.time())
+
+        async def sse():
+            head = {"id": cid, "object": "chat.completion.chunk", "created": created,
+                    "model": spec.id}
+            yield _sse({**head, "choices": [{"index": 0,
+                                              "delta": {"role": "assistant", "content": ""},
+                                              "finish_reason": None}]})
+            # NOTE: no yield inside the finally — see the llama.cpp streaming
+            # proxy for why (GeneratorExit on client disconnect).
+            try:
                 try:
                     async for kind, payload in result:
                         if await request.is_disconnected():
@@ -317,7 +341,9 @@ def build_app(config: AppConfig) -> FastAPI:
                 except HttpError as e:
                     yield _sse({"error": e.body()["error"]})
                 yield "data: [DONE]\n\n"
-            return StreamingResponse(sse(), media_type="text/event-stream")
+            finally:
+                await ctx.__aexit__(None, None, None)
+        return StreamingResponse(sse(), media_type="text/event-stream")
 
     async def _bridge_embeddings(manager: ModelManager, spec, body: dict):
         backend = manager.backends["npubridge"]
