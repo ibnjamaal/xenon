@@ -97,6 +97,15 @@ void XenonEngine::load() {
     cp.n_threads = cfg_.n_threads;
     cp.n_threads_batch = cfg_.n_threads_batch;
     cp.n_seq_max = 256; // llama.cpp hard cap; branch seqs (1..kMaxBranchSeq) + ephemeral lanes
+    // Unified KV: one shared ring of n_ctx positions instead of per-sequence
+    // rings of n_ctx/n_seq_max. The engine is batch-1 and its own pool
+    // accounting treats pool_positions as the shared budget across branch
+    // tracks and ephemeral lanes — exactly "sequences share n_ctx". Without
+    // this, llama.cpp divides n_ctx by n_seq_max (4096/256 -> 256 cells per
+    // sequence), so any prompt chunk above that dies in find_slot
+    // ("n_tokens = 512 > size = 256"), while total n_ctx silently inflates
+    // to n_seq_max * n_ctx_seq.
+    cp.kv_unified = true;
     cp.embeddings = cfg_.extract_embeddings;
     cp.type_k = cache_type_from_string(cfg_.cache_type_k);
     cp.type_v = cache_type_from_string(cfg_.cache_type_v);
@@ -445,13 +454,30 @@ std::unique_ptr<GenSession> XenonEngine::generate_begin(const GenerateRequest & 
 }
 
 bool XenonEngine::generate_step(GenSession & s, const DeltaCallback & on_delta) {
+    // RAII guard: finalize usage timing on every exit path (normal return
+    // and exception). Rates are session-wall based — see finalize_usage_timing.
+    struct FinalizeGuard {
+        XenonEngine * engine;
+        GenSession * session;
+        ~FinalizeGuard() { engine->finalize_usage_timing(*session); }
+    } guard{this, &s};
+    return step_once(s, on_delta);
+}
+
+bool XenonEngine::step_once(GenSession & s, const DeltaCallback & on_delta) {
     if (s.phase == GenPhase::DONE) return false;
     if (!s.lock.owns_lock()) throw EngineError("session was not admitted (lock not held)");
     if (s.cancelled) { s.phase = GenPhase::DONE; return false; }
 
     if (s.phase == GenPhase::PREFILL) {
         const size_t remaining = s.prompt_tokens.size() - s.prompt_idx;
-        const size_t chunk = std::min(remaining, static_cast<size_t>(std::max(1, cfg_.n_batch)));
+        // Chunk at n_ubatch (not n_batch): llama.cpp splits larger calls into
+        // micro-batches internally, and hybrid-attention models (qwen4exp et
+        // al) fail to prepare multi-ubatch attention batches —
+        // LLAMA_MEMORY_STATUS_FAILED_PREPARE -> rv=1 "could not find a KV
+        // slot" (llama-context.cpp). Single-ubatch calls always prepare fine.
+        const size_t chunk = std::min(remaining, static_cast<size_t>(std::max(1, cfg_.n_ubatch)));
+        if (s.prompt_idx == 0) s.t_prefill_start = clk::now();
         const bool last_chunk = (s.prompt_idx + chunk >= s.prompt_tokens.size());
 
         llama_batch batch = {};
@@ -468,14 +494,15 @@ bool XenonEngine::generate_step(GenSession & s, const DeltaCallback & on_delta) 
         batch.seq_id = seq_ptrs.data();
         batch.logits = logits.data();
 
-        const auto t0 = clk::now();
         const int rv = llama_decode(ctx_, batch);
-        s.usage.prefill_s += secs_between(t0, clk::now());
         if (rv != 0) {
             throw EngineError("llama_decode failed during prefill (rv=" + std::to_string(rv) + ")");
         }
         s.prompt_idx += chunk;
         if (s.prompt_idx >= s.prompt_tokens.size()) {
+            // Session-wall prefill rate: per-chunk llama_decode timing only
+            // measures kernel launch overhead on async-completing schedulers.
+            s.usage.prefill_s = secs_between(s.t_prefill_start, clk::now());
             s.usage.prefill_t_s = s.usage.prefill_s > 0
                 ? static_cast<double>(s.usage.tokens_evaluated) / s.usage.prefill_s : 0.0;
             if (s.req.n_predict <= 0) {
@@ -508,9 +535,7 @@ bool XenonEngine::generate_step(GenSession & s, const DeltaCallback & on_delta) 
         batch.n_seq_id = n_seq_one;
         batch.seq_id = seq_ptrs;
         batch.logits = one_logit;
-        const auto t0 = clk::now();
         const int rv = llama_decode(ctx_, batch);
-        s.usage.decode_s += secs_between(t0, clk::now());
         if (rv != 0) {
             throw EngineError("llama_decode failed during generation (rv=" + std::to_string(rv) + ")");
         }
@@ -583,6 +608,23 @@ bool XenonEngine::generate_step(GenSession & s, const DeltaCallback & on_delta) 
         s.have_pending = true;
     }
     return true;
+}
+
+void XenonEngine::finalize_usage_timing(GenSession & s) {
+    if (s.timing_finalized || s.phase != GenPhase::DONE) return;
+    s.timing_finalized = true;
+    // Decode rate from session wall time: per-step llama_decode timing only
+    // measures kernel-launch overhead on async-completing schedulers
+    // (observed ~0.8 ms/token on a 35B MoE — physically impossible). The
+    // honest client-visible rate spans the whole decode phase; t_decode_start
+    // is set when the phase begins.
+    if (!s.decoded_generated.empty()) {
+        const double wall = secs_between(s.t_decode_start, clk::now());
+        if (wall > 1e-9) {
+            s.usage.decode_s = wall;
+            s.usage.decode_t_s = static_cast<double>(s.decoded_generated.size()) / wall;
+        }
+    }
 }
 
 void XenonEngine::generate_finish(GenSession & s) {

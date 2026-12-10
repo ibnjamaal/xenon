@@ -149,6 +149,8 @@ struct GenSession {
     std::chrono::steady_clock::time_point t_prefill_start;
     std::chrono::steady_clock::time_point t_decode_start;
     std::chrono::steady_clock::time_point t_session_start;
+    // Set once usage timing has been finalized; makes finalize idempotent.
+    bool timing_finalized = false;
 };
 
 struct BranchInfo {
@@ -182,6 +184,8 @@ public:
     // the session is complete (check usage.finish_reason). Emits deltas via
     // on_delta (may be null for text-collecting callers... those use
     // generate_sync instead).
+    // Thin wrapper around step_once: guarantees usage timing is finalized
+    // (session-wall rates) on every exit path, including exceptions.
     bool generate_step(GenSession & s, const DeltaCallback & on_delta);
     // Idempotent: KV bookkeeping, sampler free, metrics, releases the mutex.
     void generate_finish(GenSession & s);
@@ -277,6 +281,12 @@ public:
     const EngineConfig & config() const { return cfg_; }
 
 private:
+    // Real generate_step body; the public wrapper finalizes usage timing.
+    bool step_once(GenSession & s, const DeltaCallback & on_delta);
+    // Freeze session-wall prefill/decode rates into usage. Idempotent; called
+    // by the generate_step wrapper once the session reaches DONE.
+    void finalize_usage_timing(GenSession & s);
+
     EngineConfig cfg_;
     llama_model * model_ = nullptr;
     llama_context * ctx_ = nullptr;
