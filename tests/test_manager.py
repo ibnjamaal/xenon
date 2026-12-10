@@ -1,13 +1,13 @@
 """Lazy-load + LRU eviction semantics, exercised with a fake backend (no
-llama-server, no models on disk — this is the contract the real backends
+engine processes, no models on disk — this is the contract the real backends
 plug into)."""
 
 import asyncio
 
 import pytest
 
-from openhalogen.config import AppConfig
-from openhalogen.manager import ModelManager, ModelState
+from xenon.config import AppConfig
+from xenon.manager import ModelManager, ModelState
 
 
 class FakeBackend:
@@ -33,9 +33,9 @@ class FakeBackend:
 
 
 def make_config(n, **eviction):
-    from openhalogen.config import ModelSpec
+    from xenon.config import ModelSpec
     return AppConfig(models=[
-        ModelSpec(id=f"m{i}", backend="llamacpp", task="chat", path=f"/m{i}.gguf",
+        ModelSpec(id=f"m{i}", backend="xenon", task="chat", path=f"/m{i}.gguf",
                   **({"pin": True} if eviction.get("pin_first") and i == 0 else {}))
         for i in range(n)])
 
@@ -44,7 +44,7 @@ def make_config(n, **eviction):
 def mgr():
     backend = FakeBackend()
     config = make_config(4)
-    m = ModelManager(config, {"llamacpp": backend, "npubridge": FakeBackend()})
+    m = ModelManager(config, {"xenon": backend, "npubridge": FakeBackend()})
     return m, backend
 
 
@@ -132,7 +132,7 @@ async def test_load_failure_marked_error_and_retried(mgr):
         raise RuntimeError("disk on fire")
 
     backend.load = boom
-    from openhalogen.errors import HttpError
+    from xenon.errors import HttpError
     with pytest.raises(HttpError):
         async with m.use("m0"):
             pass
@@ -151,7 +151,7 @@ async def test_load_failure_marked_error_and_retried(mgr):
 @pytest.mark.asyncio
 async def test_unknown_model_404(mgr):
     m, _ = mgr
-    from openhalogen.errors import HttpError
+    from xenon.errors import HttpError
     with pytest.raises(HttpError) as ei:
         async with m.use("nope"):
             pass

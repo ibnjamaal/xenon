@@ -4,12 +4,12 @@ These run against a real `halogen-npu listen` engine (0.22.x line protocol)
 and SKIP automatically when no engine is reachable — they are proof-of-bridge
 tests, not unit tests. Force them on/off with:
 
-    OPENHALOGEN_NPU_LIVE=1        require an engine (fail when absent)
-    OPENHALOGEN_NPU_ADDR=host:port   (default 127.0.0.1:8740)
+    XENON_NPU_LIVE=1        require an engine (fail when absent)
+    XENON_NPU_ADDR=host:port   (default 127.0.0.1:8740)
 
 The tokenizer dirs default to the halogen on-disk layout
 (/models/npu/<name>/tokenizer inside a halogen container); override with
-OPENHALOGEN_NPU_TOKENIZER_ROOT.
+XENON_NPU_TOKENIZER_ROOT.
 """
 
 import os
@@ -18,12 +18,12 @@ import sys
 
 import pytest
 
-from openhalogen.backends.npubridge import NpuBridgeBackend
-from openhalogen.config import ModelSpec
+from xenon.backends.npubridge import NpuBridgeBackend
+from xenon.config import ModelSpec
 
-ADDR = os.environ.get("OPENHALOGEN_NPU_ADDR", "127.0.0.1:8740")
-TOKROOT = os.environ.get("OPENHALOGEN_NPU_TOKENIZER_ROOT", "/models/npu")
-FORCE = os.environ.get("OPENHALOGEN_NPU_LIVE") == "1"
+ADDR = os.environ.get("XENON_NPU_ADDR", "127.0.0.1:8740")
+TOKROOT = os.environ.get("XENON_NPU_TOKENIZER_ROOT", "/models/npu")
+FORCE = os.environ.get("XENON_NPU_LIVE") == "1"
 
 EMBED_CANDIDATES = ("qwen3-embedding-0.6b", "qwen3-embedding-4b")
 GEN_CANDIDATES = ("qwen3.5-2b",)
@@ -40,7 +40,7 @@ def _reachable() -> bool:
 
 pytestmark = pytest.mark.skipif(
     not _reachable() and not FORCE,
-    reason=f"no halogen-npu engine at {ADDR} (set OPENHALOGEN_NPU_LIVE=1 to require one)")
+    reason=f"no halogen-npu engine at {ADDR} (set XENON_NPU_LIVE=1 to require one)")
 
 
 def _engine_names(backend: NpuBridgeBackend) -> list[str]:

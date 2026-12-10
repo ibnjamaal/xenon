@@ -1,7 +1,7 @@
-# openhalogen example registry.
+# xenon example registry.
 #
 # Two small chat models + one embedding model, all lazy-loaded. Copy to
-# models.yaml, edit the paths, then:  openhalogen serve -c models.yaml
+# models.yaml, edit the paths, then:  xenon serve -c models.yaml
 #
 # The eviction block is the point of this file: max_loaded: 2 means the third
 # model you touch evicts the least-recently-used one. Nothing is resident at
@@ -13,8 +13,8 @@ server:
   # api_key: change-me        # uncomment to require "Authorization: Bearer <key>"
 
 engines:
-  llama_server: llama-server   # absolute path, or a name on PATH
-  # llama_log_dir: ~/.openhalogen/logs
+  xenon_engine: xenon-engine   # absolute path, or a name on PATH
+  # engine_log_dir: ~/.xenon/logs
   load_timeout_s: 900
 
 eviction:
@@ -24,33 +24,31 @@ eviction:
 
 models:
   - id: small-chat
-    backend: llamacpp
+    backend: xenon
     task: chat
     path: /models/SmolLM2-135M-Instruct-Q8_0.gguf
     ctx_size: 8192
-    parallel: 2
     # gpu_layers: 999          # uncomment to force full GPU offload
     aliases: [tiny]
 
   - id: daily-chat
-    backend: llamacpp
+    backend: xenon
     task: chat
     path: /models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
     ctx_size: 32768
-    parallel: 1
     gpu_layers: 999
     pin: true                  # never evicted
 
   - id: embeddings
-    backend: llamacpp
+    backend: xenon
     task: embedding
     path: /models/Qwen3-Embedding-0.6B-Q8_0.gguf
     ctx_size: 8192
 
   # --- optional: bridge to a halogen NPU engine (AMD Strix Halo) ----------
-  # The engine must already be running (halogen-npu listen ...). openhalogen
+  # The engine must already be running (halogen-npu listen ...). xenon
   # never loads NPU weights itself; it translates requests to the engine's
-  # line protocol. Needs: pip install "openhalogen[npu]"
+  # line protocol. Needs: pip install "xenon[npu]"
   #
   # - id: decider-0.8b
   #   backend: npubridge

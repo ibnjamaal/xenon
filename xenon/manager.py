@@ -1,8 +1,8 @@
 """The lazy-load + LRU model manager.
 
-This is openhalogen's headline difference from a stock single-model server:
+This is xenon's headline difference from a stock single-model server:
 every registered model — main LLM included — starts COLD. The first request
-naming it loads it (llamacpp: spawns a llama-server for that GGUF; npubridge:
+naming it loads it (xenon: spawns a xenon-engine for that GGUF; npubridge:
 verifies the engine and tokenizer), and once the residency budget is exceeded
 the least-recently-used non-pinned model is unloaded. This mirrors how halogen
 lazy-loads its NPU side models, generalized to every model the server serves.
@@ -16,7 +16,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 
 from .config import AppConfig, ModelSpec
 from .errors import HttpError, model_not_found
@@ -33,7 +33,7 @@ class ModelState(str, Enum):
 class Resident:
     spec: ModelSpec
     state: ModelState = ModelState.COLD
-    handle: object = None          # backend-specific loaded handle
+    handle: Any = None             # backend-specific loaded handle (opaque to the manager)
     loaded_at: float = 0.0
     last_used: float = 0.0
     in_use: int = 0                # active requests holding this model
@@ -147,7 +147,7 @@ class ModelManager:
                 try:
                     await self._load(r)
                 except HttpError as e:
-                    print(f"openhalogen: preload of {r.spec.id} failed: {e.message}", flush=True)
+                    print(f"xenon: preload of {r.spec.id} failed: {e.message}", flush=True)
 
     async def shutdown(self):
         for r in list(self._residents.values()):

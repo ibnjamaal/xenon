@@ -19,7 +19,7 @@ model needs its tokenizer_dir.
 
 The engine itself lazy-loads its hnpw weights on first pass and evicts them
 under memory pressure; this backend adds no lifecycle of its own beyond the
-handshake — which is exactly the behavior openhalogen generalizes to every
+handshake — which is exactly the behavior xenon generalizes to every
 model via the manager.
 """
 
@@ -222,7 +222,7 @@ class NpuBridgeBackend(Backend):
         entry = self._engine_entry(host, port, spec.id)
         kind = (entry.get("head") or {}).get("kind")
         if kind not in ("generate", "embedding"):
-            raise HttpError(400, f"NPU model {spec.id!r} has head kind {kind!r}; openhalogen 0.1 "
+            raise HttpError(400, f"NPU model {spec.id!r} has head kind {kind!r}; xenon 0.1 "
                                  "bridges generation and embedding heads only",
                             "invalid_request_error")
         tdir = spec.tokenizer_dir or ""
@@ -235,7 +235,7 @@ class NpuBridgeBackend(Backend):
             from tokenizers import Tokenizer
         except ImportError:
             raise HttpError(500, "the npubridge backend needs the 'tokenizers' package "
-                                 "(pip install 'openhalogen[npu]')", "server_error")
+                                 "(pip install 'xenon[npu]')", "server_error")
         tok = Tokenizer.from_file(tjson)
         tok.no_truncation()
         tok.no_padding()

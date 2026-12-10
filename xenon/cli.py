@@ -1,4 +1,4 @@
-"""Command line: openhalogen serve / check / models."""
+"""Command line: xenon serve / check / models."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from .config import load_config
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="openhalogen",
+    ap = argparse.ArgumentParser(prog="xenon",
                                  description="open-source multi-model OpenAI-compatible inference server")
-    ap.add_argument("--version", action="version", version=f"openhalogen {__version__}")
+    ap.add_argument("--version", action="version", version=f"xenon {__version__}")
     sub = ap.add_subparsers(dest="cmd")
 
     serve = sub.add_parser("serve", help="run the server (default)")
@@ -47,12 +47,12 @@ def main(argv=None) -> int:
         _print_registry(config)
         return 0
 
-    print(f"openhalogen {__version__}")
+    print(f"xenon {__version__}")
     return 0
 
 
 def _print_registry(config) -> None:
-    print(f"openhalogen {__version__} — config OK")
+    print(f"xenon {__version__} — config OK")
     print(f"  listen:   {config.server.host}:{config.server.port}"
           + ("  (api key required)" if config.server.api_key else ""))
     ev = config.eviction
@@ -61,10 +61,10 @@ def _print_registry(config) -> None:
     print(f"  models ({len(config.models)}), all lazy-load on first request:")
     for m in config.models:
         extra = []
-        if m.backend == "llamacpp":
+        if m.backend == "xenon":
             extra.append(f"gguf={m.path}")
             if m.ctx_size:
-                extra.append(f"ctx={m.ctx_size}")
+                extra.append(f"ctx/pool={m.ctx_size}")
         else:
             extra.append(f"npu={m.npu.host}:{m.npu.port}")
             extra.append(f"tokenizer={m.tokenizer_dir}")
@@ -84,7 +84,7 @@ def _serve(config) -> int:
     from .server import build_app
     app = build_app(config)
     _print_registry(config)
-    print("openhalogen: serving (Ctrl-C to stop; loaded models unload by LRU "
+    print("xenon: serving (Ctrl-C to stop; loaded models unload by LRU "
           "when the eviction budget is exceeded)", flush=True)
     uvicorn.run(app, host=config.server.host, port=config.server.port,
                 log_level="info")

@@ -1,6 +1,6 @@
 import pytest
 
-from openhalogen.config import AppConfig, load_config
+from xenon.config import AppConfig, load_config
 
 
 def write(tmp_path, text):
@@ -13,7 +13,7 @@ def test_minimal_config_loads(tmp_path):
     cfg = load_config(write(tmp_path, """
 models:
   - id: a
-    backend: llamacpp
+    backend: xenon
     task: chat
     path: /models/a.gguf
 """))
@@ -22,12 +22,12 @@ models:
     assert cfg.eviction.max_loaded == 4
 
 
-def test_llamacpp_without_path_rejected(tmp_path):
+def test_xenon_without_path_rejected(tmp_path):
     with pytest.raises(ValueError):
         load_config(write(tmp_path, """
 models:
   - id: a
-    backend: llamacpp
+    backend: xenon
     task: chat
 """))
 
@@ -68,11 +68,11 @@ def test_duplicate_ids_and_aliases_rejected(tmp_path):
         load_config(write(tmp_path, """
 models:
   - id: a
-    backend: llamacpp
+    backend: xenon
     task: chat
     path: /a.gguf
   - id: b
-    backend: llamacpp
+    backend: xenon
     task: chat
     path: /b.gguf
     aliases: [a]
@@ -83,7 +83,7 @@ def test_alias_resolution(tmp_path):
     cfg = load_config(write(tmp_path, """
 models:
   - id: a
-    backend: llamacpp
+    backend: xenon
     task: chat
     path: /a.gguf
     aliases: [tiny]
@@ -97,7 +97,7 @@ def test_moderation_must_name_a_chat_model(tmp_path):
         load_config(write(tmp_path, """
 models:
   - id: emb
-    backend: llamacpp
+    backend: xenon
     task: embedding
     path: /e.gguf
 moderation:

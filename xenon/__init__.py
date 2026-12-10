@@ -1,4 +1,4 @@
-"""openhalogen — an open-source, multi-model, OpenAI-compatible inference server.
+"""xenon — an open-source, multi-model, OpenAI-compatible inference server.
 
 Built on standard GGUF models and open engines (llama.cpp), with an optional
 bridge to the halogen NPU engine for AMD Strix Halo NPU side models. Every

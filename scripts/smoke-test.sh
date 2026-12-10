@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for an openhalogen instance: proves the lazy-load contract and
+# Smoke test for an xenon instance: proves the lazy-load contract and
 # the core routes without needing GPU or NPU hardware.
 #
 #   scripts/smoke-test.sh --config models.yaml --chat MODEL_ID [--embed MODEL_ID]
@@ -29,7 +29,7 @@ ok()   { echo "PASS: $1"; OKN=$((OKN+1)); }
 fail() { echo "FAIL: $1"; FAILN=$((FAILN+1)); }
 # jqp runs a FIXED expression authored in this script (never request data)
 # through eval — the JSON value is already parsed; eval only picks the field.
-jqp()  { python3 -c "import sys,json;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$2"; }
+jqp()  { python3 -c "import sys,json;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1"; }
 
 echo "== server reachable, cold start"
 ready=$(curl -s --max-time 5 "$BASE/health" | jqp "d['models']['ready']") || { echo "server not up at $BASE"; exit 1; }

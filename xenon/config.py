@@ -11,7 +11,7 @@ from typing import Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-BackendName = Literal["llamacpp", "npubridge"]
+BackendName = Literal["xenon", "npubridge"]
 TaskName = Literal["chat", "completion", "embedding", "generation"]
 
 # Which public route a task answers on. Kept as data so server.py and the
@@ -34,9 +34,10 @@ class ServerConfig(BaseModel):
 
 class EnginesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    # "llama-server" is looked up on PATH unless an absolute path is given.
-    llama_server: str = "llama-server"
-    llama_log_dir: Optional[str] = None  # default: <state dir>/logs
+    # xenon-engine binary: looked up on PATH unless an absolute path is given.
+    # Built by scripts/build-xenon-engine.sh.
+    xenon_engine: str = "xenon-engine"
+    engine_log_dir: Optional[str] = None  # default: <state dir>/logs
     load_timeout_s: float = Field(default=900.0, gt=0)
     stop_grace_s: float = Field(default=15.0, gt=0)
 
@@ -62,14 +63,14 @@ class ModelSpec(BaseModel):
     id: str
     backend: BackendName
     task: TaskName = "chat"
-    # llamacpp: path to a GGUF file. npubridge: unused (the engine already
-    # holds the model; the id must match the model name the engine reports).
+    # xenon: path to a GGUF file. npubridge: unused (the NPU engine already
+    # holds the model; the id must match the model name that engine reports).
     path: Optional[str] = None
-    # llamacpp tuning (all optional; only passed when set):
+    # xenon tuning (all optional; only passed when set). ctx_size maps to the
+    # engine's KV pool (--pool). The engine is batch-1 (no `parallel` slots)
+    # and has no LoRA support yet — both are roadmap, not config.
     ctx_size: Optional[int] = Field(default=None, ge=128)
-    parallel: Optional[int] = Field(default=None, ge=1)
     gpu_layers: Optional[int] = Field(default=None, ge=0)
-    lora: list[str] = Field(default_factory=list)
     extra_args: list[str] = Field(default_factory=list)
     # lifecycle:
     pin: bool = False       # never evicted
@@ -83,9 +84,9 @@ class ModelSpec(BaseModel):
 
     @model_validator(mode="after")
     def _check(self):
-        if self.backend == "llamacpp":
+        if self.backend == "xenon":
             if not self.path:
-                raise ValueError(f"model {self.id!r}: backend llamacpp needs a GGUF 'path'")
+                raise ValueError(f"model {self.id!r}: backend xenon needs a GGUF 'path'")
             if self.npu is not None or self.tokenizer_dir is not None:
                 raise ValueError(f"model {self.id!r}: npu/tokenizer_dir are npubridge-only fields")
         else:
@@ -97,8 +98,6 @@ class ModelSpec(BaseModel):
                 raise ValueError(f"model {self.id!r}: npubridge needs 'tokenizer_dir' (the engine receives token ids)")
             if self.task == "completion":
                 raise ValueError(f"model {self.id!r}: npubridge has no raw-completions route; use task chat")
-        if self.task == "embedding" and self.backend == "llamacpp" and not self.path:
-            raise ValueError(f"model {self.id!r}: embedding model needs its GGUF path")
         return self
 
 
@@ -148,7 +147,7 @@ class AppConfig(BaseModel):
         return None
 
     def state_dir(self) -> str:
-        base = os.environ.get("OPENHALOGEN_HOME") or os.path.join(os.path.expanduser("~"), ".openhalogen")
+        base = os.environ.get("XENON_HOME") or os.path.join(os.path.expanduser("~"), ".xenon")
         os.makedirs(base, exist_ok=True)
         return base
 

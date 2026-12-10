@@ -1,19 +1,19 @@
-"""The openhalogen server: an OpenAI-compatible front for a registry of
+"""The xenon server: an OpenAI-compatible front for a registry of
 lazy-loaded models across backends.
 
 Routing rules (same contract as the config module's TASK_ROUTES):
-  * llamacpp models  -> their private llama-server gets the request proxied
-    verbatim (it already implements the OpenAI wire format: streaming, tool
-    calls, grammar-constrained JSON, embeddings, tokenize).
+  * xenon models     -> their private xenon-engine gets the request proxied
+    verbatim (the engine already implements the OpenAI wire format: streaming
+    chat with tool calls, grammar-constrained JSON, embeddings, tokenize).
   * npubridge models -> the request is translated to the halogen-npu line
     protocol (GEN / EMB) by the bridge backend.
   * /v1/moderations  -> prompt-driven classification on any registered chat
     model (the open-source answer to halogen's dedicated qwen3guard NPU
     models; point `moderation.model` at a small chat model).
 
-Halogen endpoints not yet in openhalogen 0.1 answer 501 with a pointer to the
-roadmap instead of a silent wrong answer: /v1/rerank, /v1/audio/*,
-/v1/images/*, /v1/systemone, /v1/responses, /v1/messages.
+Halogen endpoints not yet in xenon 0.1 answer 501 with a pointer to the
+roadmap instead of a silent wrong answer: raw /v1/completions, /v1/rerank,
+/v1/audio/*, /v1/images/*, /v1/systemone, /v1/responses, /v1/messages.
 """
 
 from __future__ import annotations
@@ -29,14 +29,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__
-from .backends.llamacpp import LlamaCppBackend, LlamaHandle
+from .backends.xenon_engine import XenonEngineBackend, EngineHandle
 from .backends.npubridge import NpuBridgeBackend, BridgeModel
 from .config import AppConfig
 from .errors import HttpError, model_not_found, not_implemented, wrong_route
 from .manager import ModelManager
 
-ROADMAP = ("openhalogen 0.1 serves chat/completions, embeddings and "
-           "prompt-driven moderations; /v1/rerank, /v1/audio/*, /v1/images/*, "
+ROADMAP = ("xenon 0.1 serves /v1/chat/completions (streaming + tools), "
+           "/v1/embeddings, /v1/moderations, /tokenize and /detokenize; raw "
+           "/v1/completions, /v1/rerank, /v1/audio/*, /v1/images/*, "
            "/v1/systemone, /v1/responses and /v1/messages are on the roadmap "
            "(see README)")
 
@@ -53,16 +54,16 @@ def _sse(data: dict) -> str:
 
 
 def _log_dir(cfg: AppConfig) -> str:
-    d = cfg.engines.llama_log_dir
+    d = cfg.engines.engine_log_dir
     if d:
         return d
     return os.path.join(cfg.state_dir(), "logs")
 
 
 def build_app(config: AppConfig) -> FastAPI:
-    app = FastAPI(title="openhalogen", version=__version__, docs_url="/docs")
+    app = FastAPI(title="xenon", version=__version__, docs_url="/docs")
     manager = ModelManager(config, {
-        "llamacpp": LlamaCppBackend(config.engines, _log_dir(config)),
+        "xenon": XenonEngineBackend(config.engines, _log_dir(config)),
         "npubridge": NpuBridgeBackend(),
     })
     app.state.manager = manager
@@ -99,7 +100,7 @@ def build_app(config: AppConfig) -> FastAPI:
     async def health():
         status = manager.status()
         engines = {}
-        for bname, backend in (("llamacpp", manager.backends["llamacpp"]),
+        for bname, backend in (("xenon", manager.backends["xenon"]),
                                ("npubridge", manager.backends["npubridge"])):
             try:
                 engines[bname] = backend.health()
@@ -107,9 +108,9 @@ def build_app(config: AppConfig) -> FastAPI:
                 engines[bname] = {"backend": bname, "status": "error", "error": str(e)[:200]}
         return {
             "status": "ok",
-            "server": f"openhalogen {__version__}",
-            "endpoints": ["/health", "/v1/models", "/v1/chat/completions", "/v1/completions",
-                          "/v1/embeddings", "/v1/moderations"],
+            "server": f"xenon {__version__}",
+            "endpoints": ["/health", "/v1/models", "/v1/chat/completions",
+                          "/v1/embeddings", "/v1/moderations", "/tokenize", "/detokenize"],
             "models": {"total": len(config.models),
                        "ready": manager.ready_ids(),
                        "registry": status},
@@ -124,7 +125,7 @@ def build_app(config: AppConfig) -> FastAPI:
         data = []
         for m in config.models:
             entry = {
-                "id": m.id, "object": "model", "created": 0, "owned_by": "openhalogen",
+                "id": m.id, "object": "model", "created": 0, "owned_by": "xenon",
                 "meta": {"backend": m.backend, "task": m.task, "pinned": m.pin,
                          "aliases": m.aliases},
             }
@@ -143,10 +144,10 @@ def build_app(config: AppConfig) -> FastAPI:
         spec = manager.spec(name)
         if spec is None:
             raise _not_found(name)
-        if spec.backend == "llamacpp":
+        if spec.backend == "xenon":
             if spec.task == "embedding":
                 raise wrong_route(name, "embedding", "/v1/chat/completions")
-            return await _proxy_llamacpp(manager, spec, "/v1/chat/completions", body, request)
+            return await _proxy_engine(manager, spec, "/v1/chat/completions", body, request)
         # npubridge: generation models only
         if spec.task not in ("chat", "generation"):
             raise wrong_route(name, spec.task, "/v1/chat/completions")
@@ -159,9 +160,12 @@ def build_app(config: AppConfig) -> FastAPI:
         spec = manager.spec(name)
         if spec is None:
             raise _not_found(name)
-        if spec.backend != "llamacpp" or spec.task != "completion":
+        if spec.backend != "xenon" or spec.task != "completion":
             raise wrong_route(name, f"{spec.backend}/{spec.task}", "/v1/completions")
-        return await _proxy_llamacpp(manager, spec, "/v1/completions", body, request)
+        raise not_implemented("/v1/completions",
+                              "xenon-engine does not serve raw (untemplated) completions yet; "
+                              "register the model with task chat instead — the engine applies "
+                              "the model's chat template. Raw /v1/completions is on the roadmap.")
 
     # ---- embeddings -------------------------------------------------------
 
@@ -174,9 +178,19 @@ def build_app(config: AppConfig) -> FastAPI:
             raise _not_found(name)
         if spec.task != "embedding":
             raise wrong_route(name, spec.task, "/v1/embeddings")
-        if spec.backend == "llamacpp":
-            return await _proxy_llamacpp(manager, spec, "/v1/embeddings", body, request)
+        if spec.backend == "xenon":
+            return await _proxy_engine(manager, spec, "/v1/embeddings", body, request)
         return await _bridge_embeddings(manager, spec, body)
+
+    # ---- tokenizer passthrough (the engine owns the real tokenizer) -------
+
+    @app.post("/tokenize")
+    async def tokenize(request: Request):
+        return await _tokenizer_passthrough(request, "/tokenize", "content")
+
+    @app.post("/detokenize")
+    async def detokenize(request: Request):
+        return await _tokenizer_passthrough(request, "/detokenize", "tokens")
 
     # ---- moderations (open-source, prompt-driven) -------------------------
 
@@ -218,7 +232,7 @@ def build_app(config: AppConfig) -> FastAPI:
     for path in ("/v1/rerank", "/v1/audio/transcriptions", "/v1/audio/speech",
                  "/v1/images/generations", "/v1/images/edits", "/v1/images/variations",
                  "/v1/systemone", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens",
-                 "/classify", "/tokenize", "/detokenize", "/apply-template"):
+                 "/classify", "/apply-template"):
         def _ni(request: Request, path=path):
             raise not_implemented(path, ROADMAP)
         app.add_api_route(path, _ni, methods=["POST"])
@@ -241,9 +255,27 @@ def build_app(config: AppConfig) -> FastAPI:
             raise HttpError(400, "the body must be a JSON object", "invalid_request_error")
         return body
 
-    async def _proxy_llamacpp(manager: ModelManager, spec, path: str, body: dict,
-                               request: Request):
-        """Lazy-load the model's llama-server, then forward the request
+    async def _tokenizer_passthrough(request: Request, path: str, field: str):
+        """Lazy-load the named model's engine and forward a tokenizer request.
+
+        Unlike the per-process llama-server route this mirrors, the body must
+        carry "model": xenon serves many models from one process and the
+        tokenizer is per-model. `field` is the body key the engine route
+        requires ("content" for /tokenize, "tokens" for /detokenize)."""
+        body = await _json_body(request)
+        name = body.get("model") or ""
+        spec = manager.spec(name)
+        if spec is None:
+            raise _not_found(name)
+        if spec.backend != "xenon":
+            raise wrong_route(name, f"{spec.backend} (tokenizer routes serve xenon-backend models)", path)
+        if field not in body:
+            raise HttpError(400, f"'{field}' is required", "invalid_request_error")
+        return await _proxy_engine(manager, spec, path, body, request)
+
+    async def _proxy_engine(manager: ModelManager, spec, path: str, body: dict,
+                             request: Request):
+        """Lazy-load the model's xenon-engine, then forward the request
         verbatim, streaming SSE through when asked.
 
         Streaming keeps residency for the whole generator lifetime: the model
@@ -253,17 +285,17 @@ def build_app(config: AppConfig) -> FastAPI:
         stream = bool(body.get("stream"))
         if not stream:
             async with manager.use(spec.id) as resident:
-                handle: LlamaHandle = resident.handle
+                handle: EngineHandle = resident.handle
                 try:
                     r = await handle.client.post(path, json=body)
                 except Exception as e:
-                    raise HttpError(502, f"the model's llama-server is unreachable: {e}",
+                    raise HttpError(502, f"the model's xenon-engine is unreachable: {e}",
                                     "server_error", "engine_unreachable")
                 return JSONResponse(status_code=r.status_code, content=_safe_json(r))
 
         ctx = manager.use(spec.id)
         resident = await ctx.__aenter__()
-        handle: LlamaHandle = resident.handle
+        handle: EngineHandle = resident.handle
 
         async def gen() -> AsyncIterator[bytes]:
             # NOTE: no yield inside the finally — a client disconnect throws
@@ -309,7 +341,7 @@ def build_app(config: AppConfig) -> FastAPI:
         # SSE: translate bridge events into OpenAI chunks. Residency is held
         # for the whole generator lifetime (eager load so failures surface as
         # HTTP statuses; release only when the stream ends), same contract as
-        # the llama.cpp streaming proxy.
+        # the engine streaming proxy.
         ctx = manager.use(spec.id)
         resident = await ctx.__aenter__()
         model: BridgeModel = resident.handle
@@ -369,9 +401,9 @@ def build_app(config: AppConfig) -> FastAPI:
                     {"role": "user", "content": prompt}]
         body = {"model": spec.id, "messages": messages, "stream": False, "max_tokens": 256,
                 "temperature": 0}
-        if spec.backend == "llamacpp":
+        if spec.backend == "xenon":
             async with manager.use(spec.id) as resident:
-                handle: LlamaHandle = resident.handle
+                handle: EngineHandle = resident.handle
                 body["response_format"] = {"type": "json_object"}
                 try:
                     r = await handle.client.post("/v1/chat/completions", json=body)

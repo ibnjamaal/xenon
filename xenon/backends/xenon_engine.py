@@ -1,11 +1,12 @@
-"""llama.cpp backend: one llama-server process per model, spawned lazily on
+"""xenon-engine backend: one xenon-engine process per model, spawned lazily on
 first request and torn down on eviction.
 
-llama-server already speaks the OpenAI wire format (chat/completions,
-completions, embeddings, tokenize, streaming, tool calls, grammar-constrained
-JSON), so this backend is process lifecycle + routing, not a re-implementation
-of inference. Everything halogen's proprietary flash engine does with HGN1/HT4
-checkpoints, the open stack does with standard GGUF quants.
+xenon-engine already speaks the OpenAI wire format for chat (streaming SSE,
+tool calls, grammar-constrained JSON), plus /v1/embeddings and /tokenize +
+/detokenize, so this backend is process lifecycle + readiness, not a
+re-implementation of inference. Everything halogen's proprietary flash engine
+does with HGN1/HT4 checkpoints, xenon does with standard GGUF quants on the
+engine's own KV-pool / branch / sampler core.
 """
 
 from __future__ import annotations
@@ -31,7 +32,9 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-class LlamaHandle:
+class EngineHandle:
+    """A loaded xenon-engine process: its port, process, log file and client."""
+
     def __init__(self, spec: ModelSpec, port: int, proc: asyncio.subprocess.Process,
                  log_path: Optional[str], client: httpx.AsyncClient):
         self.spec = spec
@@ -42,8 +45,8 @@ class LlamaHandle:
         self.base_url = f"http://127.0.0.1:{port}"
 
 
-class LlamaCppBackend(Backend):
-    name = "llamacpp"
+class XenonEngineBackend(Backend):
+    name = "xenon"
 
     def __init__(self, engines: EnginesConfig, log_dir: str):
         self.engines = engines
@@ -53,26 +56,25 @@ class LlamaCppBackend(Backend):
     def resolve_binary(self) -> str:
         if self._binary:
             return self._binary
-        configured = self.engines.llama_server
+        configured = self.engines.xenon_engine
         found = configured if os.path.isabs(configured) else shutil.which(configured)
         if not found or not os.access(found, os.X_OK):
-            raise HttpError(500, f"llama-server not found ({configured!r}); set engines.llama_server "
-                                 "to an absolute path or put llama-server on PATH "
-                                 "(scripts/build-llama-cpp.sh builds one)",
+            raise HttpError(500, f"xenon-engine not found ({configured!r}); set engines.xenon_engine "
+                                 "to an absolute path or put xenon-engine on PATH "
+                                 "(scripts/build-xenon-engine.sh builds one)",
                             "server_error", "engine_not_found")
         self._binary = found
         return found
 
     def estimate_ram(self, spec: ModelSpec) -> int:
         # GGUF file size is the dominant resident term (weights are mmap'd but
-        # touched); KV cache is accounted through ctx_size * parallel.
+        # touched); the KV pool is approximated as ctx_size * ~4 KiB/position
+        # (f16 cache, batch-1 engine — no parallel slots to multiply by).
         base = gguf_bytes(spec)
-        kv = 0
-        if spec.ctx_size:
-            kv = spec.ctx_size * (spec.parallel or 1) * 4096  # ~4 KiB/pos ballpark
+        kv = spec.ctx_size * 4096 if spec.ctx_size else 0
         return base + kv
 
-    async def load(self, spec: ModelSpec) -> LlamaHandle:
+    async def load(self, spec: ModelSpec) -> EngineHandle:
         binary = self.resolve_binary()
         if not os.path.isfile(spec.path or ""):
             raise HttpError(400, f"model {spec.id}: no GGUF at {spec.path!r} "
@@ -81,49 +83,43 @@ class LlamaCppBackend(Backend):
         port = _free_port()
         args = [binary,
                 "--model", spec.path,
+                "--model-id", spec.id,
                 "--host", "127.0.0.1",
-                "--port", str(port),
-                "--no-webui"]
+                "--port", str(port)]
         if spec.ctx_size:
-            args += ["--ctx-size", str(spec.ctx_size)]
-        if spec.parallel:
-            args += ["--parallel", str(spec.parallel)]
+            args += ["--pool", str(spec.ctx_size)]
         if spec.task == "embedding":
-            # current llama-server builds gate /v1/embeddings behind an
-            # explicit flag even for embedding-arch models
-            args += ["--embeddings"]
+            args += ["--extract-embeddings"]
         if spec.gpu_layers is not None:
             args += ["--n-gpu-layers", str(spec.gpu_layers)]
-        for lora in spec.lora:
-            args += ["--lora", lora]
         args += list(spec.extra_args)
 
         os.makedirs(self.log_dir, exist_ok=True)
         log_path = os.path.join(self.log_dir, f"{spec.id}.log")
-        log = open(log_path, "ab")
-        proc = await asyncio.create_subprocess_exec(
-            *args, stdout=log, stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True)
+        with open(log_path, "ab") as log:  # the child dups the fd; we close ours
+            proc = await asyncio.create_subprocess_exec(
+                *args, stdout=log, stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True)
         client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
                                     timeout=httpx.Timeout(None, connect=5.0))
-        # Wait for readiness: llama-server binds only once the model is up.
+        # Wait for readiness: xenon-engine binds only once the model is up.
         deadline = time.time() + self.engines.load_timeout_s
         last_err = ""
         while time.time() < deadline:
             if proc.returncode is not None:
                 tail = _log_tail(log_path)
-                raise HttpError(503, f"model {spec.id}: llama-server exited rc={proc.returncode} during load.\n{tail}",
+                raise HttpError(503, f"model {spec.id}: xenon-engine exited rc={proc.returncode} during load.\n{tail}",
                                 "server_error", "engine_crash")
             try:
                 r = await client.get("/health")
                 if r.status_code == 200:
-                    return LlamaHandle(spec, port, proc, log_path, client)
+                    return EngineHandle(spec, port, proc, log_path, client)
                 last_err = f"HTTP {r.status_code}"
             except Exception as e:
                 last_err = str(e)[:120]
             await asyncio.sleep(0.5)
         await _terminate(proc, self.engines.stop_grace_s)
-        raise HttpError(503, f"model {spec.id}: llama-server not ready within {self.engines.load_timeout_s:.0f}s "
+        raise HttpError(503, f"model {spec.id}: xenon-engine not ready within {self.engines.load_timeout_s:.0f}s "
                              f"(last: {last_err}); log: {log_path}",
                         "server_error", "engine_timeout")
 
@@ -136,7 +132,7 @@ class LlamaCppBackend(Backend):
 
     def health(self) -> dict:
         return {"backend": self.name, "status": "ok",
-                "binary": self._binary or self.engines.llama_server,
+                "binary": self._binary or self.engines.xenon_engine,
                 "log_dir": self.log_dir}
 
 

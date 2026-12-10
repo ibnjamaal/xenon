@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "openhalogen"
+name = "xenon"
 version = "0.1.0"
 description = "Open-source multi-model OpenAI-compatible inference server: standard GGUF models on llama.cpp, optional halogen-NPU bridge, lazy loading for every model"
 readme = "README.md"
@@ -29,14 +29,14 @@ npu = ["tokenizers>=0.15"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
 
 [project.urls]
-Homepage = "https://github.com/ibnjamaal/openhalogen"
-Issues = "https://github.com/ibnjamaal/openhalogen/issues"
+Homepage = "https://github.com/ibnjamaal/xenon"
+Issues = "https://github.com/ibnjamaal/xenon/issues"
 
 [project.scripts]
-openhalogen = "openhalogen.cli:main"
+xenon = "xenon.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["openhalogen*"]
+include = ["xenon*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

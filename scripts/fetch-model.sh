@@ -36,4 +36,4 @@ else
 fi
 mv "$OUT.part" "$OUT"
 echo "==> saved: $OUT ($(du -h "$OUT" | cut -f1))"
-echo "    register it in models.yaml under models: with backend llamacpp"
+echo "    register it in models.yaml under models: with backend xenon"
