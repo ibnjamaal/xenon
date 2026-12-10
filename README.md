@@ -160,8 +160,39 @@ registry entry becomes a model id; `context_length` is advertised per model in
 - [docs/npu-bridge.md](docs/npu-bridge.md) — bridging a halogen NPU engine
 - [docs/halogen-reverse-engineering.md](docs/halogen-reverse-engineering.md) — what was reverse engineered, and how
 
+## Measured performance
+
+Strix Halo (Ryzen AI MAX+ 395, Radeon 8060S/gfx1151), Ubuntu 26.04,
+ROCm/HIP 7.1, model = Qwen4-35B-A3B UD-Q4_K_M (standard GGUF),
+xenon-engine `--backend hip`, pool 4096. Numbers are client-side
+(`scripts/compare-bench.py`) and server session-wall metrics, cross-checked
+to within a few percent:
+
+| Metric | Value |
+|---|---|
+| Prefill (1001-token prompt) | 1719 tok/s |
+| Decode (128 tokens, chat) | 38.5 tok/s |
+| TTFT (chat, 60-token prompt, streaming) | 0.57 s |
+| Model load (34 GB, warm page cache) | 27 s |
+
+Head-to-head against a proprietary NPU-optimized server (halogen) on the
+same box, same prompt, same client-side methodology (128 tokens, temp 0):
+
+| Metric | halogen (NPU) | xenon (iGPU/HIP, GGUF) |
+|---|---|---|
+| TTFT | 1.60 s | **0.57 s** |
+| Decode | ~82 tok/s | ~39 tok/s |
+
+The decode gap is the honest state of 0.2: halogen's proprietary NPU kernels
+are ~2x faster per token than standard GGUF on the iGPU. xenon wins TTFT,
+runs stock GGUFs, and owns its scheduler (resident KV pool, branch resume).
+Closing decode parity is the roadmap's speculative-decoding/drafter item.
+
 ## Roadmap (honest gaps in 0.2)
 
+- Reasoning separation: `<think>` content currently streams inside `content`;
+  halogen splits it into `reasoning_content`. Needs a parse channel in the
+  chat surface.
 - `/v1/completions` (raw, untemplated), `/v1/rerank`,
   `/v1/audio/transcriptions`, `/v1/audio/speech`, `/v1/images/generations`,
   `/v1/systemone`: open backends (cross-encoder reranking, whisper.cpp,
