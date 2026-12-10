@@ -62,7 +62,7 @@ scheme in the EXL3/exllamav3 family. Payload geometry for HT linears:
 Side files: n-gram lookup tables (separate `.hgn`, e.g. IQ4_NL
 `[128, 1250028, 128]`), a drafter overlay (`--ck-overlay`, 55 MB draft head),
 a vision tower (893 MB), and a tokenizer directory. **None of it loads in
-Transformers, vLLM, or llama.cpp** — that is the lock-in openhalogen removes
+Transformers, vLLM, or llama.cpp** — that is the lock-in xenon removes
 by serving standard GGUF instead.
 
 ## Notable front-end features (what "all the features" means)
@@ -116,13 +116,13 @@ by serving standard GGUF instead.
   client-side (`<|im_start|>`/`<|im_end|>`, system-first, assistant think
   blocks reconstructed from `reasoning_content`).
 
-## What openhalogen keeps vs. replaces
+## What xenon keeps vs. replaces
 
-| halogen piece | openhalogen answer |
+| halogen piece | xenon answer |
 |---|---|
-| HGN1/HT4 + n-gram tables + drafter overlay | standard GGUF quants (llama.cpp supports draft models via `--model-draft`) |
-| flash_serve GPU engine | llama-server (Vulkan/ROCm/CUDA/CPU) |
+| HGN1/HT4 + n-gram tables + drafter overlay | standard GGUF quants (any quant llama.cpp supports; speculative drafting is roadmap) |
+| flash_serve GPU engine | xenon-engine (own core on llama.cpp's open kernels; Vulkan/HIP/CUDA/CPU) |
 | halogen-npu + .hnpw | npubridge to the real engine (optional); open side-model backends on the roadmap |
-| serve_api.py routing | openhalogen server (same public routes that matter in 0.1, 501 elsewhere) |
+| serve_api.py routing | xenon server (same public routes that matter in 0.2, 501 elsewhere) |
 | lazy NPU loading | lazy loading generalized to **every** model + LRU eviction budgets |
-| KV pools/branches/disk tier | roadmap on top of llama.cpp slot mechanics |
+| KV pools/branches/disk tier | **implemented in xenon-engine**: resident position pool, named branch resume with LRU, evicted state persisted to a disk tier |

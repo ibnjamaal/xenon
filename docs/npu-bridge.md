@@ -4,16 +4,16 @@ The halogen NPU engine (`halogen-npu listen`, shipped inside every
 halogen-flash-server container) runs small side models — embeddings,
 rerankers, guards, ASR, TTS, image gen, decision models — on the AMD XDNA
 NPU of Strix Halo. Its weights (`.hnpw`) and wire protocol are proprietary,
-but the engine is already on your machine, so openhalogen bridges to it
+but the engine is already on your machine, so xenon bridges to it
 instead of reimplementing it.
 
 ## Setup
 
-1. Install the extra: `pip install "openhalogen[npu]"` (pulls `tokenizers`;
+1. Install the extra: `pip install "xenon[npu]"` (pulls `tokenizers`;
    the bridge tokenizes client-side because the engine consumes token ids).
 2. Make sure an engine is running and reachable. Inside a halogen container
    it listens on `127.0.0.1:8740`; from the host you must either run
-   openhalogen in a network shared with the engine (e.g. the same quadlet
+   xenon in a network shared with the engine (e.g. the same quadlet
    container, or `podman run --net container:halogen`) or have the engine's
    port published.
 3. Register models:
@@ -38,9 +38,9 @@ them beside each checkpoint). The bridge never loads NPU weights itself —
 the engine lazy-loads `.hnpw` files on first pass and evicts under memory
 pressure, exactly as it does under halogen.
 
-## What works in 0.1
+## What works in 0.2
 
-| engine head kind | openhalogen route | status |
+| engine head kind | xenon route | status |
 |---|---|---|
 | `embedding` | `POST /v1/embeddings` | ✅ text inputs (image/audio heads: roadmap) |
 | `generate` (qwen3.5-style chat template) | `POST /v1/chat/completions` | ✅ streaming + non-streaming |
@@ -66,7 +66,7 @@ cancel:           CANCEL <reqid>
 - `INFO <reqid>` → `INFO <reqid> <json>`: the engine's full report — model
   list (`model.name`, `head.kind`, `head.dims`, `head.stop` ids,
   `tokens.pad`, `tokens.eos`, `limits.max_S`, `generate.max_prompt`,
-  template info), queue limits, and live stats. openhalogen performs this
+  template info), queue limits, and live stats. xenon performs this
   handshake per engine connection and reads model metadata from it — nothing
   is hardcoded.
 - `GEN <reqid> <max_tokens> <temperature> <top_k> <top_p> <min_p>

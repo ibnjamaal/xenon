@@ -1,29 +1,31 @@
-# openhalogen
+# xenon
 
-**An open-source, multi-model, OpenAI-compatible inference server.** Standard
-GGUF models on [llama.cpp](https://github.com/ggml-org/llama.cpp), an optional
-bridge to the halogen NPU engine for AMD Strix Halo, and — the part stock
-servers don't give you — **lazy loading for every model, main LLM included.**
+**An open-source, multi-model, OpenAI-compatible inference server with its
+own engine.** Standard GGUF models served by **xenon-engine** — a purpose-built
+inference core (resident KV pool, named conversation branches, disk-tier state,
+stop-aware streaming) on llama.cpp's open kernels — plus an optional bridge to
+the halogen NPU engine for AMD Strix Halo, and the part stock servers don't
+give you: **lazy loading for every model, main LLM included.**
 
-openhalogen is a clean-room replacement for the serving stack behind
+xenon is a clean-room replacement for the serving stack behind
 [halogen-flash-server](https://github.com/peonist-ai) (peonist-ai), reverse
 engineered from version 0.22.4: same idea (one OpenAI-compatible front, main
 LLM on the GPU, small side models on the NPU, everything loaded on demand),
-built entirely on open formats and open engines. No proprietary checkpoint
+built entirely on open formats and open code. No proprietary checkpoint
 format, no closed inference engine.
 
 ```
-                        ┌────────────────────────────────────────────┐
-  OpenAI / Anthropic    │              openhalogen                   │
-  clients ────────────▶ │  FastAPI front: routing, auth, lazy-load  │
-                        │  manager + LRU eviction                    │
-                        └───────┬────────────────────────┬───────────┘
-                                │                        │
-                 backend: llamacpp               backend: npubridge
-                                │                        │
-                  one llama-server process      halogen-npu line protocol
-                  per model, standard GGUF      (GEN / EMB verbs) for NPU
-                  (CPU / Vulkan / ROCm / CUDA)  side models (optional)
+                    ┌────────────────────────────────────────────┐
+  OpenAI / Anthropic│              xenon front                   │
+  clients ────────▶ │  FastAPI: routing, auth, lazy-load manager │
+                    │  + LRU eviction                             │
+                    └───────┬────────────────────────┬───────────┘
+                            │                        │
+                     backend: xenon           backend: npubridge
+                            │                        │
+              one xenon-engine process       halogen-npu line protocol
+              per model, standard GGUF       (GEN / EMB verbs) for NPU
+              (CPU / Vulkan / HIP / CUDA)    side models (optional)
 ```
 
 ## Why
@@ -36,20 +38,20 @@ of it loads in Transformers, vLLM, or llama.cpp — by design. The engine
 (`flash_serve`) and the NPU engine (`halogen-npu`, weights in `.hnpw`) are
 closed binaries.
 
-openhalogen keeps everything that makes that stack good and swaps the
-proprietary parts for open ones:
+xenon keeps everything that makes that stack good and swaps the proprietary
+parts for open ones:
 
-| halogen 0.22.4 | openhalogen 0.1 |
+| halogen 0.22.4 | xenon 0.2 |
 |---|---|
 | HGN1/HT4 checkpoints, `halogen quant` | **standard GGUF** (any quant llama.cpp supports) |
-| closed `flash_serve` GPU engine | **llama-server** (llama.cpp; CPU/Vulkan/ROCm/CUDA) |
+| closed `flash_serve` GPU engine | **xenon-engine** — own core: batch-1 single-flight decode, resident KV position pool, named branches with LRU + disk tier, stop-aware streaming; llama.cpp's open kernels underneath (CPU / Vulkan / HIP / CUDA) |
 | closed `halogen-npu` engine + `.hnpw` | optional **npu bridge** speaking the engine's own line protocol (works with the real halogen-npu today) |
 | one fixed main model per server | **any number of models, each lazy-loaded on first request, LRU-evicted under a budget** |
-| KV pool / slots / branches / disk cache | llama.cpp's slot management + prompt cache (deep KV features on the roadmap) |
-| speculative drafter overlay | llama.cpp draft models (`--model-draft`) via `extra_args` |
-| `/v1/chat/completions`, `/v1/embeddings`, tools, streaming, JSON schema | same, proxied to llama-server (full fidelity) |
+| KV pool / branches / disk cache | the same mechanics, reimplemented: position pool, branch resume, evicted state persisted to disk |
+| OpenAI surface (chat, tools, embeddings, …) | engine-native OpenAI surface: `/v1/chat/completions` (streaming SSE, tool calls, reasoning deltas, grammar-constrained JSON), `/v1/embeddings`, `/tokenize`, `/detokenize` |
 | `/v1/moderations` (qwen3guard on NPU) | prompt-driven moderation on any registered chat model |
-| `/v1/rerank`, `/v1/audio/*`, `/v1/images/*`, `/v1/systemone`, `/v1/responses`, `/v1/messages` | 501 + roadmap pointer in 0.1 (bridge covers rerank-free paths; see below) |
+| speculative drafter overlay | roadmap (see below) |
+| `/v1/rerank`, `/v1/audio/*`, `/v1/images/*`, `/v1/systemone`, `/v1/responses`, `/v1/messages` | 501 + roadmap pointer (bridge covers rerank-free paths; see below) |
 
 Full reverse-engineering notes (HGN1 layout, NPU wire protocol, engine
 topology): [docs/halogen-reverse-engineering.md](docs/halogen-reverse-engineering.md).
@@ -57,12 +59,12 @@ topology): [docs/halogen-reverse-engineering.md](docs/halogen-reverse-engineerin
 ## The lazy-load manager
 
 Stock multi-model servers make you pick one model at startup. halogen lazy
-loads its *NPU side models*; openhalogen generalizes that to **every** model:
+loads its *NPU side models*; xenon generalizes that to **every** model:
 
 - Nothing is resident at startup (unless you mark a model `preload`).
-- The first request naming a model loads it — for `llamacpp` that means
-  spawning a dedicated `llama-server` process for that GGUF on a private port
-  and waiting for readiness; requests queue while it loads.
+- The first request naming a model loads it — for `xenon` that means spawning
+  a dedicated `xenon-engine` process for that GGUF on a private port and
+  waiting for readiness; requests queue while it loads.
 - When residency exceeds `eviction.max_loaded` (or the optional RAM budget),
   the least-recently-used model is unloaded — its process is terminated and
   memory freed. Models with in-flight requests are never evicted mid-request.
@@ -74,17 +76,18 @@ side model when a big job needs the RAM — and load a third model on request.
 
 ## Install
 
-Requirements: Linux, Python ≥ 3.10, and an engine — either build
-llama.cpp (script below; Vulkan works on AMD iGPUs incl. Strix Halo without
-ROCm) or point `engines.llama_server` at an existing `llama-server` binary.
+Requirements: Linux, Python ≥ 3.10, and a build toolchain for the engine.
+Vulkan works on AMD iGPUs (incl. Strix Halo) with no ROCm install; the HIP
+backend needs ROCm (`hipcc`, `librocblas-dev`, `libhipblas-dev` — packaged
+by Ubuntu and AMD alike).
 
 ```bash
-git clone https://github.com/ibnjamaal/openhalogen.git
-cd openhalogen
+git clone https://github.com/ibnjamaal/xenon.git
+cd xenon
 
-# 1) the engine (pick one)
-scripts/build-llama-cpp.sh --vulkan --prefix ~/.openhalogen
-#   or: --cpu | --rocm | --cuda   (or reuse your own llama-server)
+# 1) the engine (pick one backend)
+scripts/build-xenon-engine.sh --backend vulkan --prefix ~/.xenon
+#   or: --backend hip | cpu | cuda
 
 # 2) the server
 scripts/install.sh                 # add --npu only if you want the NPU bridge
@@ -98,7 +101,7 @@ Then write a `models.yaml` (see [examples/models.yaml](examples/models.yaml))
 and:
 
 ```bash
-~/.openhalogen/venv/bin/openhalogen serve -c models.yaml
+~/.xenon/venv/bin/xenon serve -c models.yaml
 ```
 
 Full walkthrough with verification steps: [docs/getting-started.md](docs/getting-started.md).
@@ -118,16 +121,17 @@ curl -s http://127.0.0.1:8731/health | jq '.models.ready'   # ["small-chat"]
 ```
 
 Streaming, tool calls, grammar-constrained JSON (`response_format`),
-embeddings, and completions all work the same way — chat/embedding traffic is
-proxied verbatim to the model's own llama-server, so you get llama.cpp's
-full OpenAI surface, not a reduced dialect.
+embeddings and the tokenizer routes all work the same way — requests are
+proxied to the model's own `xenon-engine` process, which serves the OpenAI
+surface itself (templates, tool-call parsing and grammars come from
+llama-common, the same machinery llama.cpp's server uses).
 
 ## NPU bridge (optional, AMD Strix Halo)
 
 If you run a `halogen-npu listen` engine (from any halogen-flash-server
-container), openhalogen can route side models to it over its native line
+container), xenon can route side models to it over its native line
 protocol — embeddings, generation heads — while the main models stay on
-llama.cpp GGUF:
+GGUF:
 
 ```yaml
 models:
@@ -138,7 +142,7 @@ models:
     tokenizer_dir: /models/npu/qwen3-embedding-4b/tokenizer
 ```
 
-The engine lazy-loads its own `.hnpw` weights exactly as it does under
+The NPU engine lazy-loads its own `.hnpw` weights exactly as it does under
 halogen. Details + protocol reference: [docs/npu-bridge.md](docs/npu-bridge.md).
 
 ## Using it from Hermes (or anything else)
@@ -156,15 +160,15 @@ registry entry becomes a model id; `context_length` is advertised per model in
 - [docs/npu-bridge.md](docs/npu-bridge.md) — bridging a halogen NPU engine
 - [docs/halogen-reverse-engineering.md](docs/halogen-reverse-engineering.md) — what was reverse engineered, and how
 
-## Roadmap (honest gaps in 0.1)
+## Roadmap (honest gaps in 0.2)
 
-- `/v1/rerank`, `/v1/audio/transcriptions`, `/v1/audio/speech`,
-  `/v1/images/generations`, `/v1/systemone`: open backends (cross-encoder
-  reranking, whisper.cpp, stable-diffusion.cpp) — the bridge currently covers
-  rerank-free NPU paths only.
+- `/v1/completions` (raw, untemplated), `/v1/rerank`,
+  `/v1/audio/transcriptions`, `/v1/audio/speech`, `/v1/images/generations`,
+  `/v1/systemone`: open backends (cross-encoder reranking, whisper.cpp,
+  stable-diffusion.cpp) — the bridge currently covers rerank-free NPU paths.
 - `/v1/responses`, `/v1/messages` (Anthropic wire): translation layers.
-- halogen's deep KV features (position pools, cache branches, disk KV tier)
-  mapped onto llama.cpp's slot/prompt-cache mechanics.
+- Speculative decoding (halogen's drafter overlay equivalent) and LoRA.
+- NPU bridge verbs beyond GEN/EMB (rerank, guard streams).
 - A GGUF-side equivalent of halogen's quant pipeline (calibrated exports from
   BF16 sources).
 

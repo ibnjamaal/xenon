@@ -9,35 +9,37 @@
 - For GPU acceleration: an AMD GPU (Vulkan via Mesa RADV is the easiest path —
   no ROCm install needed) or NVIDIA (CUDA), or just CPU
 
-## 1. Build the engine (llama.cpp)
+## 1. Build the engine (xenon-engine)
 
-openhalogen drives [llama-server](https://github.com/ggml-org/llama.cpp) from
-llama.cpp — one process per model, standard GGUF weights.
+xenon drives **xenon-engine** — its own inference core (KV pool, branch
+resume, disk tier, streaming) built on llama.cpp's open kernels. One engine
+process per model, standard GGUF weights.
 
 ```bash
-scripts/build-llama-cpp.sh --vulkan --prefix ~/.openhalogen
+scripts/build-xenon-engine.sh --backend vulkan --prefix ~/.xenon
 ```
 
-Flags: `--vulkan` (default; AMD iGPU/dGPU via Mesa, incl. Strix Halo),
-`--cpu` (safe fallback), `--rocm`, `--cuda`. The script shallow-clones
-llama.cpp into `~/workspace/llama.cpp` (override with
-`OPENHALOGEN_LLAMA_SRC`), builds, and — with `--prefix` — installs the binary
-to `~/.openhalogen/bin/llama-server`.
+Flags: `--backend vulkan` (default; AMD iGPU/dGPU via Mesa, incl. Strix
+Halo, no ROCm needed), `--backend hip` (ROCm — needs `hipcc`,
+`librocblas-dev`, `libhipblas-dev`; Ubuntu packages them), `--backend cpu`,
+`--backend cuda`. The script shallow-clones llama.cpp into
+`~/workspace/xenon/llm-src` (override with `XENON_LLAMA_SRC`), builds, and —
+with `--prefix` — installs the binary to `~/.xenon/bin/xenon-engine`.
 
 Verify the engine before going further:
 
 ```bash
-~/.openhalogen/bin/llama-server --version
+~/.xenon/bin/xenon-engine --version
 ```
 
-## 2. Install openhalogen
+## 2. Install xenon
 
 ```bash
-scripts/install.sh            # plain (llamacpp backend only)
+scripts/install.sh            # plain (xenon backend only)
 scripts/install.sh --npu      # also installs tokenizers for the NPU bridge
 ```
 
-This creates a venv at `~/.openhalogen/venv` and installs the package into it.
+This creates a venv at `~/.xenon/venv` and installs the package into it.
 
 ## 3. Fetch a model
 
@@ -61,7 +63,7 @@ server:
   port: 8731
 
 engines:
-  llama_server: /home/YOU/.openhalogen/bin/llama-server
+  xenon_engine: /home/YOU/.xenon/bin/xenon-engine
 
 eviction:
   enabled: true
@@ -69,7 +71,7 @@ eviction:
 
 models:
   - id: small-chat
-    backend: llamacpp
+    backend: xenon
     task: chat
     path: /home/YOU/models/SmolLM2-135M-Instruct-Q8_0.gguf
     ctx_size: 8192
@@ -79,13 +81,13 @@ models:
 Validate it (prints the registry, changes nothing):
 
 ```bash
-~/.openhalogen/venv/bin/openhalogen check -c models.yaml
+~/.xenon/venv/bin/xenon check -c models.yaml
 ```
 
 ## 5. Serve
 
 ```bash
-~/.openhalogen/venv/bin/openhalogen serve -c models.yaml
+~/.xenon/venv/bin/xenon serve -c models.yaml
 ```
 
 Startup prints the registry and loads **nothing** — that's the design. Verify:
@@ -116,7 +118,7 @@ curl -s http://127.0.0.1:8731/health | jq '.models.ready'
 
 With `max_loaded: 2`, requesting a third registered model evicts the
 least-recently-used one automatically — watch `/health` and the engine log
-directory (`engines.llama_log_dir`, default `~/.openhalogen/logs`).
+directory (`engines.engine_log_dir`, default `~/.xenon/logs`).
 
 ## 7. Embeddings
 
@@ -126,7 +128,7 @@ Register an embedding GGUF with `task: embedding` and call
 ## 8. (Optional) bridge a halogen NPU engine
 
 See [npu-bridge.md](npu-bridge.md). Short version: run
-`pip install "openhalogen[npu]"`, register models with `backend: npubridge`,
+`pip install "xenon[npu]"`, register models with `backend: npubridge`,
 point `tokenizer_dir` at the engine's tokenizer folders, and the NPU side
 models appear next to your GGUF models under the same API.
 
@@ -134,8 +136,8 @@ models appear next to your GGUF models under the same API.
 
 | Symptom | Fix |
 |---|---|
-| `llama-server not found` | build it (step 1) or set `engines.llama_server` to an absolute path |
-| model load times out | check `~/.openhalogen/logs/<model-id>.log`; huge models on slow disks need a bigger `load_timeout_s` |
+| `xenon-engine not found` | build it (step 1) or set `engines.xenon_engine` to an absolute path |
+| model load times out | check `~/.xenon/logs/<model-id>.log`; huge models on slow disks need a bigger `load_timeout_s` |
 | `no GGUF at ...` | path in the registry is wrong or the download didn't finish (look for `.part` files) |
 | Vulkan engine sees no GPU | `vulkaninfo --summary`; on some boxes you need `VK_ICD_FILENAMES` or the RADV mesa driver installed |
 | port already in use | change `server.port`; each loaded model also takes a private ephemeral port (127.0.0.1 only) |
