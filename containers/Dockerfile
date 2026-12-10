@@ -1,7 +1,9 @@
 # ---- stage 1: build llama-server (Vulkan backend) -------------------------
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:26.04 AS builder
+# glslc is REQUIRED by llama.cpp's Vulkan build (shader compiler);
+# glslang-tools/spirv-headers are supporting tooling.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git cmake g++ make libvulkan-dev glslang-tools spirv-headers ca-certificates \
+        git cmake g++ make libvulkan-dev glslc glslang-tools spirv-headers ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 ARG LLAMA_CPP_REPO=https://github.com/ggml-org/llama.cpp.git
 RUN git clone --depth 1 "$LLAMA_CPP_REPO" /src/llama.cpp
